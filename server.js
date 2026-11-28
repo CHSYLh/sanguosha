@@ -1,19 +1,30 @@
 /**
  * 三国杀联机服务端
- * 启动：node server.js   （默认端口 3000，可通过环境变量 PORT 修改）
- * 局域网内其他设备访问 http://<本机IP>:<端口> 即可加入。
+ * 启动：node server.js   （HTTP 默认端口 3000，HTTPS 默认端口 3443）
+ * 可通过环境变量 PORT / HTTPS_PORT 修改端口。
+ * 局域网内其他设备访问 http(s)://<本机IP>:<端口> 即可加入。
+ * HTTPS 证书：certs/server.key + server.crt（正式证书）优先，
+ * 否则自动生成自签名证书（首次访问需在浏览器点「继续访问」）。
  */
 const path = require('path');
 const express = require('express');
 const http = require('http');
+const https = require('https');
 const { Server } = require('socket.io');
 
 const { createRoom, getRoom, rooms, cleanup } = require('./src/rooms');
 const { netInfo } = require('./src/net');
+const { ensureCert } = require('./src/tls');
 
 const PORT = process.env.PORT || 3000;
+const HTTPS_PORT = process.env.HTTPS_PORT || 3443;
 const app = express();
 const server = http.createServer(app);
+
+// HTTPS：证书生成失败时降级为仅 HTTP，不影响游戏
+let httpsServer = null;
+let certInfo = null;
+
 const io = new Server(server, { cors: { origin: '*' } });
 global.io = io;
 
@@ -21,13 +32,12 @@ app.use(express.static(path.join(__dirname, 'public')));
 app.get('/healthz', (req, res) => res.json({ ok: true, rooms: rooms.size }));
 
 /**
- * 网络地址接口：返回本机所有可供局域网设备访问的地址，
+ * 网络地址接口：返回本机所有可供局域网设备访问的地址（含 HTTP 与 HTTPS），
  * 供首页展示「其他人如何进入本局」、客户端生成邀请链接。
- * GET /api/net -> { ok, port, host, hostname, ips[], interfaces[], primary, urls[], lanUrl, localUrl, time }
  */
 app.get('/api/net', (req, res) => {
   res.set('Cache-Control', 'no-store');
-  res.json(netInfo(req, PORT));
+  res.json(netInfo(req, PORT, httpsServer ? HTTPS_PORT : 0));
 });
 
 io.on('connection', (socket) => {
@@ -168,19 +178,54 @@ server.on('error', (err) => {
   process.exit(1);
 });
 
-server.listen(PORT, '0.0.0.0', () => {
-  const info = netInfo(null, PORT);
-  console.log('');
-  console.log('  ============================================');
-  console.log('   三国杀联机服务已启动');
-  console.log('  ============================================');
-  console.log(`   本机访问：  ${info.localUrl}`);
-  for (const it of info.interfaces) {
-    console.log(`   局域网访问：http://${it.address}:${PORT}   （${it.iface}，同一 Wi-Fi 的手机/电脑可直接打开）`);
+async function main() {
+  // 先准备 HTTPS 证书（自签名生成是异步的），再统一开始监听
+  try {
+    certInfo = await ensureCert();
+    httpsServer = https.createServer({ key: certInfo.key, cert: certInfo.cert }, app);
+    io.attach(httpsServer, { cors: { origin: '*' } });
+    httpsServer.on('error', (err) => {
+      if (err && err.code === 'EADDRINUSE') {
+        console.warn(`[HTTPS] 端口 ${HTTPS_PORT} 已被占用，本次仅提供 HTTP。`);
+      } else {
+        console.warn('[HTTPS] 启动失败，本次仅提供 HTTP：', err && err.message ? err.message : err);
+      }
+      httpsServer = null;
+    });
+  } catch (e) {
+    console.warn('[HTTPS] 证书准备失败，仅提供 HTTP：', e && e.message ? e.message : e);
+    httpsServer = null;
   }
-  console.log('');
-  console.log('   若其他设备无法连接，请检查 Windows 防火墙是否放行该端口。');
-  console.log('');
-  console.log('   关闭本窗口即可停止服务。');
-  console.log('');
-});
+
+  server.listen(PORT, '0.0.0.0', () => {
+    const info = netInfo(null, PORT, httpsServer ? HTTPS_PORT : 0);
+    console.log('');
+    console.log('  ============================================');
+    console.log('   三国杀联机服务已启动');
+    console.log('  ============================================');
+    console.log(`   本机访问：  ${info.localUrl}`);
+    for (const it of info.interfaces) {
+      console.log(`   局域网访问：http://${it.address}:${PORT}   （${it.iface}，同一 Wi-Fi 的手机/电脑可直接打开）`);
+    }
+    if (httpsServer) {
+      console.log('');
+      console.log(`   HTTPS 访问：${info.localHttpsUrl}`);
+      for (const it of info.interfaces) {
+        console.log(`   HTTPS 局域网：https://${it.address}:${HTTPS_PORT}`);
+      }
+      if (certInfo && certInfo.selfSigned) {
+        console.log('   （自签名证书：手机/电脑首次打开会提示不安全，点「继续访问」即可；');
+        console.log('     如需免提示，可把正式证书放到 certs/server.key 与 certs/server.crt）');
+      }
+    }
+    console.log('');
+    console.log('   若其他设备无法连接，请检查 Windows 防火墙是否放行该端口。');
+    console.log('');
+    console.log('   关闭本窗口即可停止服务。');
+    console.log('');
+  });
+
+  if (httpsServer) httpsServer.listen(HTTPS_PORT, '0.0.0.0');
+}
+
+main();

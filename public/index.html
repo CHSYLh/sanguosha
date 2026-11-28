@@ -3,7 +3,9 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
-<meta name="theme-color" content="#0b1f1a">
+<meta name="theme-color" content="#0a0f14">
+<meta name="description" content="三国杀网页联机版:局域网开房间、人机对战、52名武将、完整技能结算">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%230a0f14'/%3E%3Crect x='4' y='4' width='56' height='56' rx='9' fill='none' stroke='%23d4af37' stroke-width='2'/%3E%3Ctext x='32' y='44' font-size='34' text-anchor='middle' fill='%23d4af37' font-family='KaiTi,serif'%3E杀%3C/text%3E%3C/svg%3E">
 <title>三国杀 · 联机版</title>
 <link rel="stylesheet" href="style.css">
 </head>
@@ -123,28 +125,30 @@
 
   <!-- 牌桌：所有玩家环绕四周，中央为牌堆 / 弃牌区 / 打出的牌 -->
   <div class="table" id="table">
-    <div class="table-felt"></div>
-
-    <div class="table-center">
-      <div class="tc-pile" id="tc-draw" title="牌堆">
-        <div class="tc-stack"></div>
-        <div class="tc-label">牌堆</div>
-        <div class="tc-count" id="tc-draw-count">0</div>
-      </div>
-      <div class="tc-stage">
-        <div id="tc-stage"></div>
-        <div class="tc-wait" id="tc-wait"></div>
-      </div>
-      <div class="tc-pile" id="tc-discard" title="弃牌区">
-        <div class="tc-stack discard"></div>
-        <div class="tc-label">弃牌区</div>
-        <div class="tc-count" id="tc-discard-count">0</div>
-      </div>
-    </div>
-
     <div class="seat-ring" id="seat-ring"></div>
-    <div class="fx-banner" id="fx-banner"></div>
-    <div class="fx-layer" id="fx-layer"></div>
+    <div class="table-play">
+      <div class="table-felt"></div>
+
+      <div class="table-center">
+        <div class="tc-pile" id="tc-draw" title="牌堆">
+          <div class="tc-stack"></div>
+          <div class="tc-label">牌堆</div>
+          <div class="tc-count" id="tc-draw-count">0</div>
+        </div>
+        <div class="tc-stage">
+          <div id="tc-stage"></div>
+          <div class="tc-wait" id="tc-wait"></div>
+        </div>
+        <div class="tc-pile" id="tc-discard" title="弃牌区">
+          <div class="tc-stack discard"></div>
+          <div class="tc-label">弃牌区</div>
+          <div class="tc-count" id="tc-discard-count">0</div>
+        </div>
+      </div>
+
+      <div class="fx-banner" id="fx-banner"></div>
+      <div class="fx-layer" id="fx-layer"></div>
+    </div>
   </div>
 
   <div class="self-area" id="self-area"></div>

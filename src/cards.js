@@ -22,7 +22,7 @@ const CARD_META = {
   fire: { cn: '火杀', type: 'basic', mode: 'enemy', min: 1, max: 1, element: 'fire', desc: '火焰【杀】：用法同【杀】，但造成火焰伤害。对装备【藤甲】的角色伤害+1，且【藤甲】无法免疫。' },
   thunder: { cn: '雷杀', type: 'basic', mode: 'enemy', min: 1, max: 1, element: 'thunder', desc: '雷电【杀】：用法同【杀】，但造成雷电伤害。【藤甲】无法免疫。' },
   jink: { cn: '闪', type: 'basic', mode: '-', desc: '抵消【杀】的效果。' },
-  peach: { cn: '桃', type: 'basic', mode: 'heal', desc: '回复1点体力；当一名角色处于濒死状态时，可对其使用令其回复至1点体力。' },
+  peach: { cn: '桃', type: 'basic', mode: 'heal', desc: '回复1点体力；当一名角色处于濒死状态时，可对其使用令其回复1点体力（体力为负数时需要多张桃）。' },
   wine: { cn: '酒', type: 'basic', mode: 'self', desc: '出牌阶段对自己使用，令你下一张【杀】造成的伤害+1（每回合限一次）；濒死时可对自己使用，回复1点体力。' },
 
   /* ===== 锦囊牌 ===== */
@@ -47,7 +47,7 @@ const CARD_META = {
   crossbow: { cn: '诸葛连弩', type: 'equip', sub: 'weapon', range: 1, desc: '攻击范围1；你使用【杀】无次数限制。' },
   qinggang: { cn: '青釭剑', type: 'equip', sub: 'weapon', range: 2, desc: '攻击范围2；你使用【杀】时无视目标防具。' },
   shuanggu: { cn: '雌雄双股剑', type: 'equip', sub: 'weapon', range: 2, desc: '攻击范围2；你用【杀】指定异性目标后，可令其弃一张手牌或令你摸一张牌。' },
-  guanshi: { cn: '贯石斧', type: 'equip', sub: 'weapon', range: 3, desc: '攻击范围3；目标打出【闪】后，你可弃两张手牌令此【杀】依然造成伤害。' },
+  guanshi: { cn: '贯石斧', type: 'equip', sub: 'weapon', range: 3, desc: '攻击范围3；目标打出【闪】后，你可弃两张牌（手牌或装备）令此【杀】依然造成伤害。' },
   qinglong: { cn: '青龙偃月刀', type: 'equip', sub: 'weapon', range: 3, desc: '攻击范围3；目标打出【闪】后，你可对同一目标继续使用【杀】。' },
   zhangba: { cn: '丈八蛇矛', type: 'equip', sub: 'weapon', range: 3, desc: '攻击范围3；你可将两张手牌当【杀】使用。' },
   fangtian: { cn: '方天画戟', type: 'equip', sub: 'weapon', range: 4, desc: '攻击范围4；当你使用的【杀】是你的最后一张手牌时，可额外指定至多两名目标。' },

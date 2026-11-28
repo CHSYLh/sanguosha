@@ -422,11 +422,25 @@ async function testSkills() {
   {
     const g = mk(['menghuo', 'caocao']);
     const p = g.players[0];
-    p.hp = 2;
-    const before = p.hp;
+    p.role = 'rebel'; p.maxHp = 4; p.hp = 2; // 已损失2点体力 → 亮出2张
+    // 牌堆顶（pop 端）放两张红桃：应回复2点体力
+    const h1 = makeCard('peach', 'heart', 3);
+    const h2 = makeCard('peach', 'heart', 4);
+    g.drawPile.push(h1, h2);
     script(g, (seat, req) => (req.purpose === 'zaiqi' ? { ids: ['yes'] } : null));
     await g.drawPhase(p);
-    check(p.hp === before + 1, '【再起】受伤时可放弃摸牌改为回复1点体力');
+    check(p.hp === 4 && p.hand.length === 0, '【再起】亮出2张红桃回复2点体力且不摸牌');
+    check(g.discardPile.includes(h1) && g.discardPile.includes(h2), '【再起】亮出的牌置入弃牌堆');
+  }
+  {
+    const g = mk(['menghuo', 'caocao']);
+    const p = g.players[0];
+    p.role = 'rebel'; p.maxHp = 4; p.hp = 3; // 损失1 → 亮1张黑牌：不回血
+    const b1 = makeCard('slash', 'spade', 5);
+    g.drawPile.push(b1);
+    script(g, (seat, req) => (req.purpose === 'zaiqi' ? { ids: ['yes'] } : null));
+    await g.drawPhase(p);
+    check(p.hp === 3 && g.discardPile.includes(b1), '【再起】亮出非红桃不回血');
   }
   {
     const g = mk(['mizhu', 'caocao']);
@@ -443,14 +457,16 @@ async function testSkills() {
       `【资援】交出 ${before} 张后摸回 ${before} 张（手牌 ${p.hand.length}）`);
   }
   {
-    const g = mk(['jianyong', 'caocao']);
+    const g = mk(['jianyong', 'caocao', 'guanyu']);
     const p = g.players[0];
     setHand(g, 0, ['slash', 'peach']);
     setHand(g, 1, ['slash']);
     g.pinDian = async () => 1;
     script(g, (seat, req) => (req.purpose === 'enemyTarget' ? { ids: ['1'] } : null));
     await g.useSkill(p, 'qiaoshui');
-    check(p.turnFlags.tianyi === true && p.turnFlags.noRangeLimit === true, '【巧说】拼点获胜后杀无次数/距离限制');
+    check(p.turnFlags.qiaoshui === true, '【巧说】拼点获胜标记下一张杀/锦囊额外目标');
+    const slashAct = g.computeActions(p).find((a) => a.type === 'card' && a.as === 'slash');
+    check(slashAct && slashAct.max === 2, '【巧说】下一张【杀】可额外指定一个目标');
     const g2 = mk(['jianyong', 'caocao']);
     g2.players[0].hand = [getCard(g2, 'slash')];
     g2.players[1].hand = [getCard(g2, 'slash')];
@@ -607,13 +623,34 @@ async function testSkills() {
     const g = mk(['xiahouyuan', 'caocao']);
     const p = g.players[0]; const t = g.players[1];
     const before = t.hp;
+    // 判定区放一张乐不思蜀：神速跳过判定阶段后应保留
+    const lebu = getCard(g, 'lebu');
+    lebu.ownerSeat = 1;
+    p.judge.push(lebu);
     script(g, (seat, req) => {
       if (req.purpose === 'shensu') return { ids: ['yes'] };
       if (req.purpose === 'enemyTarget') return { ids: ['1'] };
       return null;
     });
-    await g.drawPhase(p);
-    check(t.hp === before - 1, '【神速】跳过摸牌视为使用一张【杀】');
+    await g.beginPhase(p);
+    check(t.hp === before - 1, '【神速】跳过判定与摸牌阶段视为使用一张【杀】');
+    check(p.turnFlags.skipJudge === true && p.turnFlags.skipDraw === true && p.judge.includes(lebu),
+      '【神速】跳过判定阶段时判定区的牌保留');
+  }
+  {
+    const g = mk(['xiahouyuan', 'caocao']);
+    const p = g.players[0]; const t = g.players[1];
+    p.equip.weapon = getCard(g, 'crossbow');
+    const before = t.hp;
+    script(g, (seat, req) => {
+      if (req.purpose === 'shensu2') return { ids: ['yes'] };
+      if (req.purpose === 'shensu2Weapon') return { ids: [req.choices[0].id] };
+      if (req.purpose === 'enemyTarget') return { ids: ['1'] };
+      return null;
+    });
+    await g.playPhase(p);
+    check(t.hp === before - 1 && p.turnFlags.skipPlay === true && !p.equip.weapon,
+      '【神速】第二段：弃武器跳过出牌阶段视为使用【杀】');
   }
   {
     const g = mk(['pangde', 'caocao']);
@@ -656,13 +693,16 @@ async function testSkills() {
   {
     const g = mk(['caoren', 'caocao']);
     const p = g.players[0];
+    g.lordSeat = 0; p.role = 'lord'; g.players[1].role = 'rebel';
     const before = p.hand.length;
     script(g, (seat, req) => (req.purpose === 'jushou' ? { ids: ['yes'] } : null));
     await g.trigger('turnEnd', p, {});
-    check(p.hand.length === before + 3 && p.__skipNextDraw === true, '【据守】摸三张牌并跳过下一个回合的摸牌阶段');
-    const handNow = p.hand.length;
-    await g.drawPhase(p);
-    check(p.hand.length === handNow && p.__skipNextDraw === false, '【据守】下一个回合确实跳过摸牌');
+    check(p.hand.length === before + 3 && p.__flipNext === true, '【据守】摸三张牌并翻面');
+    // 翻面后下一个完整回合被跳过（run 循环中的翻面检查）
+    const calls = [];
+    g.turn = async (pl) => { calls.push(pl.seat); if (calls.length >= 2) g.over = true; };
+    await g.run();
+    check(calls[0] === 1 && calls[1] === 0, '【据守】翻面后跳过下一个回合，再下回合正常');
   }
 
   /* ---------- 吴 ---------- */
@@ -834,14 +874,16 @@ async function testSkills() {
   {
     const g = mk(['diaochan', 'guanyu', 'zhangfei']);
     const p = g.players[0];
+    setHand(g, 0, ['slash']); // 离间需要弃置一张牌
     const before = g.players[2].hp;
     script(g, (seat, req) => {
+      if (req.purpose === 'lijianCost') return { ids: [req.choices[0].id] };
       if (req.purpose === 'enemyTarget') return { ids: ['1'] };
       if (req.purpose === 'lijianTarget') return { ids: ['2'] };
       return null;   // 决斗中双方都不出杀 → 后者受到伤害
     });
     await g.useSkill(p, 'lijian');
-    check(g.players[2].hp === before - 1, '【离间】令两名男性角色进行决斗（后者先出杀，先不出者受伤）');
+    check(g.players[2].hp === before - 1 && p.hand.length === 0, '【离间】弃一张牌令两名男性决斗（后者先出杀，先不出者受伤）');
   }
   {
     const g = mk(['diaochan', 'caocao']);
@@ -902,21 +944,22 @@ async function testSkills() {
     const black = getBlack(g, 'slash');
     p.hand = [black];
     script(g, (seat, req) => (req.purpose === 'guidao' ? { ids: [black.uid] } : null));
-    const replaced = await g.askJudgeModify(g.players[1], makeCard('peach', 'heart', 5), '乐不思蜀');
-    check(replaced && replaced.uid === black.uid, '【鬼道】可用黑色手牌替换判定牌');
+    const orig = makeCard('peach', 'heart', 5);
+    const replaced = await g.askJudgeModify(g.players[1], orig, '乐不思蜀');
+    check(replaced && replaced.uid === black.uid && p.hand.includes(orig), '【鬼道】黑色手牌替换判定牌并获得原判定牌');
     p.hand = [getRed(g, 'peach')];
     script(g, (seat, req) => (req.purpose === 'guidao' ? { ids: [p.hand[0].uid] } : null));
-    const r2 = await g.askJudgeModify(g.players[1], makeCard('peach', 'heart', 5), '乐不思蜀');
-    check(!r2, '【鬼道】红色手牌不能用于替换判定牌');
+    const orig2 = makeCard('peach', 'heart', 5);
+    const r2 = await g.askJudgeModify(g.players[1], orig2, '乐不思蜀');
+    check(r2 === orig2, '【鬼道】红色手牌不能用于替换判定牌');
   }
   {
     const g = mk(['gongsunzan', 'caocao', 'guanyu', 'zhangfei']);
-    const p = g.players[0];
+    const p = g.players[0]; const other = g.players[2]; // 基础距离2
     p.hp = 4;
-    const near = g.distance(p, g.players[2]);
-    p.hp = 1;
-    const far = g.distance(p, g.players[2]);
-    check(far > near, `【义从】体力≥3 时距离-1、≤2 时距离+1（${near} → ${far}）`);
+    check(g.distance(other, p) === 3 && g.distance(p, other) === 2, '【义从】体力>2时其他角色到你的距离+1');
+    p.hp = 2;
+    check(g.distance(p, other) === 1 && g.distance(other, p) === 2, '【义从】体力≤2时你到其他角色的距离-1');
   }
   {
     const g = mk(['jiaxu', 'caocao']);
@@ -974,13 +1017,23 @@ async function testSkills() {
     const g = mk(['huaxiong', 'caocao']);
     const p = g.players[0]; const src = g.players[1];
     src.hp = 2;
+    script(g, (seat, req) => (req.purpose === 'yaowuChoice' ? { ids: ['heal'] } : null));
     const redSlash = getRed(g, 'slash') || getRed(g, 'fire');
     await g.applyDamage({ source: src, target: p, amount: 1, card: redSlash, reason: '杀' });
-    check(src.hp === 3, '【耀武】受到红色【杀】伤害时伤害来源回复1点体力');
+    check(src.hp === 3, '【耀武】受到红色【杀】伤害时伤害来源可选择回复1点体力');
     const blackSlash = getBlack(g, 'slash') || getBlack(g, 'thunder');
-    const handBefore = src.hand.length;
+    const handBefore = src.hand.length; const hpBefore = src.hp;
     await g.applyDamage({ source: src, target: p, amount: 1, card: blackSlash, reason: '杀' });
-    check(src.hand.length === handBefore + 1, '【耀武】受到黑色【杀】伤害时伤害来源摸一张牌');
+    check(src.hand.length === handBefore && src.hp === hpBefore, '【耀武】黑色【杀】不触发');
+  }
+  {
+    const g = mk(['huaxiong', 'caocao']);
+    const p = g.players[0]; const src = g.players[1];
+    script(g, (seat, req) => (req.purpose === 'yaowuChoice' ? { ids: ['draw'] } : null));
+    const redSlash = getRed(g, 'slash') || getRed(g, 'fire');
+    const handBefore = src.hand.length;
+    await g.applyDamage({ source: src, target: p, amount: 1, card: redSlash, reason: '杀' });
+    check(src.hand.length === handBefore + 1, '【耀武】伤害来源也可选择摸一张牌');
   }
   {
     const g = mk(['dongzhuo', 'caocao']);
@@ -989,8 +1042,19 @@ async function testSkills() {
     check(g.convertNames(p, black, 'play').includes('wine'), '【酒池】黑色手牌可当【酒】');
     // 崩坏：体力不是最低时失去1点体力
     p.hp = 5; g.players[1].hp = 3;
+    script(g, (seat, req) => (req.purpose === 'benghuaiMode' ? { ids: ['hp'] } : null));
     await g.trigger('turnEnd', p, {});
     check(p.hp === 4, '【崩坏】体力不是全场最低时失去1点体力');
+    // 并列最低不触发
+    g.players[1].hp = 4;
+    await g.trigger('turnEnd', p, {});
+    check(p.hp === 4, '【崩坏】体力并列最低时不触发');
+    // 可选择失去体力上限
+    p.hp = 5; g.players[1].hp = 3;
+    const mh = p.maxHp;
+    script(g, (seat, req) => (req.purpose === 'benghuaiMode' ? { ids: ['maxHp'] } : null));
+    await g.trigger('turnEnd', p, {});
+    check(p.maxHp === mh - 1 && p.hp === 5, '【崩坏】可选择失去1点体力上限');
   }
   {
     const g = mk(['chenggong', 'caocao', 'guanyu']);
@@ -1009,6 +1073,304 @@ async function testSkills() {
     // 对方获得那张牌（+1）后又选择摸一张牌（+1）
     check(t.hand.includes(slash) && t.hand.length === before + 2,
       '【明策】交出一张牌后对方选择摸一张牌');
+  }
+  {
+    // 明策另一分支：视为使用【杀】（目标无闪则受伤）
+    const g = mk(['chenggong', 'caocao', 'guanyu']);
+    const p = g.players[0]; const v = g.players[2];
+    const slash = getCard(g, 'slash');
+    p.hand = [slash];
+    const before = v.hp;
+    script(g, (seat, req) => {
+      if (req.purpose === 'mingce') return { ids: [slash.uid] };
+      if (req.purpose === 'allyTarget') return { ids: ['1'] };
+      if (req.purpose === 'mingceChoice') return { ids: ['slash'] };
+      if (req.purpose === 'enemyTarget') return { ids: ['2'] };
+      return null;
+    });
+    await g.useSkill(p, 'mingce');
+    check(v.hp === before - 1, '【明策】视为使用【杀】对指定角色造成伤害');
+  }
+  {
+    // 明策虚拟杀可以被【闪】响应
+    const g = mk(['chenggong', 'caocao', 'guanyu']);
+    const p = g.players[0]; const v = g.players[2];
+    const slash = getCard(g, 'slash');
+    p.hand = [slash];
+    setHand(g, 2, ['jink']);
+    const before = v.hp;
+    script(g, (seat, req) => {
+      if (req.purpose === 'mingce') return { ids: [slash.uid] };
+      if (req.purpose === 'allyTarget') return { ids: ['1'] };
+      if (req.purpose === 'mingceChoice') return { ids: ['slash'] };
+      if (req.purpose === 'enemyTarget') return { ids: ['2'] };
+      if (req.kind === 'respond' && req.as === 'jink') return { ids: [req.choices[0].id] };
+      return null;
+    });
+    await g.useSkill(p, 'mingce');
+    check(v.hp === before && v.hand.length === 0, '【明策】视为使用的【杀】可被【闪】抵消');
+  }
+}
+
+/* ==================== 3.5 引擎规则回归（官方标准版） ==================== */
+async function testEngineRules() {
+  console.log('\n[3.5] 引擎规则回归');
+
+  {
+    // 濒死：体力-2时需要三张桃（每张桃只回复1点）
+    const g = mk(['caocao', 'guanyu', 'zhangfei']);
+    const dying = g.players[0];
+    dying.hp = -2;
+    const p1 = getCard(g, 'peach'); const p2 = getCard(g, 'peach'); const p3 = getCard(g, 'peach');
+    g.players[1].hand = [p1, p3]; g.players[2].hand = [p2];
+    let used = 0;
+    script(g, (seat, req) => {
+      if (req.kind === 'respond' && req.as === 'peach') {
+        const c = req.choices.find((x) => x.card && x.card.name === 'peach');
+        if (c) { used++; return { ids: [c.id] }; }
+      }
+      return null;
+    });
+    await g.resolveDying(dying, null);
+    check(used === 3 && !dying.dead && dying.hp === 1, `【濒死】每张桃只回复1点体力（用了${used}张，体力${dying.hp}）`);
+  }
+  {
+    // 兵粮寸断：只能置于距离1以内的角色
+    const g = mk(['xuhuang', 'caocao', 'guanyu', 'zhangfei']);
+    const p = g.players[0];
+    const black = getBlack(g, 'slash');
+    p.hand = [black];
+    const acts = g.computeActions(p).filter((a) => a.as === 'bingliang');
+    check(acts.length === 1 && acts[0].targets.every((s) => g.distance(p, g.players[s]) <= 1),
+      '【兵粮寸断】只能指定距离1以内的角色');
+    // 奇才：无距离限制
+    const g2 = mk(['huangyueying', 'caocao', 'guanyu', 'zhangfei']);
+    const p2 = g2.players[0];
+    p2.hand = [getCard(g2, 'bingliang')];
+    const acts2 = g2.computeActions(p2).filter((a) => a.as === 'bingliang');
+    check(acts2.length === 1 && acts2[0].targets.length === 3, '【奇才】兵粮寸断无距离限制');
+  }
+  {
+    // 无懈可击连锁：第一张无懈被第二张抵消后，原锦囊继续生效
+    const g = mk(['caocao', 'guanyu', 'zhangfei']);
+    const src = g.players[0]; const tgt = g.players[1];
+    const w1 = getCard(g, 'wuxie'); const w2 = getCard(g, 'wuxie');
+    g.players[1].hand = [w1]; g.players[2].hand = [w2];
+    const abundance = getCard(g, 'abundance');
+    src.hand = [abundance];
+    // 张辽? 这里：关羽对曹操的无中生有出无懈(w1)，张飞再出无懈(w2)抵消w1
+    script(g, (seat, req) => {
+      if (req.kind === 'respond' && req.as === 'wuxie') {
+        const c = req.choices[0];
+        if (c) return { ids: [c.id] };
+      }
+      return null;
+    });
+    const countered = await g.askWuxie('abundance', src.seat, tgt.seat, abundance);
+    check(countered === false, '【无懈可击】连锁：无懈被另一张无懈抵消后原锦囊生效');
+  }
+  {
+    // 落英：判定牌（梅花）进入弃牌堆时曹植可获得
+    const g = mk(['caozhi', 'caocao']);
+    const p = g.players[0]; const t = g.players[1];
+    p.hand = [];
+    const clubJudge = makeCard('slash', 'club', 7);
+    g.drawPile.push(clubJudge);
+    script(g, (seat, req) => (req.purpose === 'luoying' ? { ids: ['yes'] } : null));
+    await g.judgeCard(t, '八卦阵');
+    check(p.hand.includes(clubJudge), '【落英】其他角色的梅花判定牌进入弃牌堆时可获得');
+  }
+  {
+    // 落英：装备被弃置（替换/拆）也能获得
+    const g = mk(['caozhi', 'caocao']);
+    const p = g.players[0]; const t = g.players[1];
+    p.hand = [];
+    const clubWeapon = getCard(g, 'crossbow', (c) => c.suit === 'club') || makeCard('crossbow', 'club', 1);
+    t.equip.weapon = clubWeapon;
+    script(g, (seat, req) => (req.purpose === 'luoying' ? { ids: ['yes'] } : null));
+    await g.loseEquip(t, 'weapon');
+    check(p.hand.includes(clubWeapon), '【落英】其他角色装备区梅花牌被弃置时可获得');
+  }
+  {
+    // 回归：过河拆桥拆装备 + 落英，牌不能被复制（曾出现同一张牌两次进入手牌）
+    const g = mk(['caocao', 'caozhi', 'ganning']);
+    const t = g.players[0]; const caozhi = g.players[1]; const src = g.players[2];
+    const clubArmor = getCard(g, 'renwang', (c) => c.suit === 'club') || makeCard('renwang', 'club', 2);
+    t.equip.armor = clubArmor;
+    caozhi.hand = [];
+    const total0 = totalCards(g);
+    script(g, (seat, req) => {
+      if (req.purpose === 'dismantle') return { ids: ['eq:armor'] };
+      if (req.purpose === 'luoying') return { ids: ['yes'] };
+      return null;
+    });
+    await g.takeOrDump(src, t, false);
+    const copies = caozhi.hand.filter((c) => c === clubArmor).length;
+    check(copies === 1 && totalCards(g) === total0 && !g.discardPile.includes(clubArmor),
+      '【落英】拆装备获得牌后不复制、牌张守恒');
+  }
+  {
+    // 陷阵：拼点获胜后对目标出杀无次数限制
+    const g = mk(['gaoshun', 'caocao']);
+    const p = g.players[0];
+    p.turnFlags.xianzhenSeat = 1;
+    p.turnFlags.slashUsed = 1; // 本回合已出过杀
+    setHand(g, 0, ['slash']);
+    const acts = g.computeActions(p).filter((a) => a.as === 'slash');
+    check(acts.length === 1 && acts[0].targets.includes(1), '【陷阵】已出过杀仍可对陷阵目标继续出杀');
+  }
+  {
+    // 天义：获胜后杀无距离限制
+    const g = mk(['taishici', 'caocao', 'guanyu', 'zhangfei']);
+    const p = g.players[0];
+    p.turnFlags.tianyi = true;
+    p.turnFlags.noRangeLimit = true;
+    setHand(g, 0, ['slash']);
+    const acts = g.computeActions(p).filter((a) => a.as === 'slash');
+    check(acts.length === 1 && acts[0].targets.length === 3 && acts[0].max === 2,
+      '【天义】获胜后杀无距离限制且可额外指定一个目标');
+  }
+  {
+    // 武圣：红色装备牌可以当【杀】使用
+    const g = mk(['guanyu', 'caocao']);
+    const p = g.players[0]; const t = g.players[1];
+    const redHorse = getCard(g, 'chitu', isRed) || makeCard('chitu', 'heart', 5);
+    p.equip.horseMinus = redHorse;
+    p.hand = [];
+    const acts = g.computeActions(p).filter((a) => a.as === 'slash' && a.fromEquip);
+    check(acts.length === 1, '【武圣】红色装备牌可当【杀】使用');
+    const before = t.hp;
+    script(g, () => null);
+    await g.playCard(p, acts[0]);
+    check(t.hp === before - 1 && !p.equip.horseMinus, '【武圣】装备转化的【杀】正常结算并失去装备');
+  }
+  {
+    // 奇袭：黑色装备牌可以当【过河拆桥】
+    const g = mk(['ganning', 'caocao']);
+    const p = g.players[0]; const t = g.players[1];
+    const blackArmor = getCard(g, 'renwang', isBlack) || makeCard('renwang', 'club', 2);
+    p.equip.armor = blackArmor;
+    t.hand = [getCard(g, 'slash')];
+    const acts = g.computeActions(p).filter((a) => a.as === 'dismantle' && a.fromEquip);
+    check(acts.length === 1, '【奇袭】黑色装备牌可当【过河拆桥】');
+    script(g, (seat, req) => {
+      if (req.purpose === 'dismantle') return { ids: [req.choices[0].id] };
+      return null;
+    });
+    await g.playCard(p, { ...acts[0], targets: [1] });
+    check(t.hand.length === 0 && !p.equip.armor, '【奇袭】装备转化的过河拆桥正常结算');
+  }
+  {
+    // 烈弓：比较的是攻击范围而非手牌数
+    const g = mk(['huangzhong', 'caocao']);
+    const p = g.players[0]; const t = g.players[1];
+    p.hand = [getCard(g, 'slash'), getCard(g, 'slash'), getCard(g, 'slash')]; // 手牌3
+    t.hand = [getCard(g, 'jink'), getCard(g, 'jink')]; // 手牌2 < 攻击范围1? 2>=1 → 必中
+    const slash = p.hand[0];
+    const before = t.hp;
+    script(g, () => null); // 目标有闪也不让出
+    await g.useSlash(p, [t], slash);
+    check(t.hp === before - 1, '【烈弓】目标手牌数不少于攻击范围时不可被闪响应');
+  }
+  {
+    // 裸衣：决斗伤害+1
+    const g = mk(['xuchu', 'caocao']);
+    const p = g.players[0]; const t = g.players[1];
+    p.turnFlags.luoyi = true;
+    const before = t.hp;
+    script(g, () => null); // 双方都不出杀 → 目标（先出杀方）受伤
+    await g.duel(p, t);
+    check(t.hp === before - 2, '【裸衣】决斗伤害+1');
+  }
+  {
+    // 苦肉：体力1也能发动，被救回后摸两张
+    const g = mk(['huanggai', 'caocao']);
+    const p = g.players[0];
+    p.hp = 1;
+    const peach = getCard(g, 'peach');
+    g.players[1].hand = [peach];
+    script(g, (seat, req) => {
+      if (req.kind === 'respond' && req.as === 'peach') return { ids: [req.choices[0].id] };
+      return null;
+    });
+    await g.useSkill(p, 'kurou');
+    check(!p.dead && p.hp === 1 && p.hand.length === 2, '【苦肉】体力1时发动濒死被救回后摸两张牌');
+  }
+  {
+    // 藤甲：免疫神速视为使用的无实体【杀】
+    const g = mk(['xiahouyuan', 'caocao']);
+    const p = g.players[0]; const t = g.players[1];
+    t.equip.armor = getCard(g, 'tengjia');
+    const before = t.hp;
+    script(g, (seat, req) => {
+      if (req.purpose === 'shensu') return { ids: ['yes'] };
+      if (req.purpose === 'enemyTarget') return { ids: ['1'] };
+      return null;
+    });
+    await g.beginPhase(p);
+    check(t.hp === before, '【藤甲】免疫神速视为使用的普通【杀】');
+  }
+  {
+    // 帷幕：黑色延时锦囊也不能成为目标
+    const g = mk(['jiaxu', 'xuhuang']);
+    const t = g.players[0];
+    const black = getBlack(g, 'slash');
+    check(!g.canBeTarget(t, 'bingliang', g.players[1], black), '【帷幕】黑色【兵粮寸断】不能指定贾诩');
+  }
+  {
+    // 判定区结算顺序：后放置的先判定
+    const g = mk(['caocao', 'guanyu']);
+    const p = g.players[0];
+    const first = getCard(g, 'lebu'); first.ownerSeat = 1; first.__mark = 'first';
+    const second = getCard(g, 'bingliang'); second.ownerSeat = 1; second.__mark = 'second';
+    p.judge.push(first, second);
+    const order = [];
+    const origJudge = g.judgeCard.bind(g);
+    g.judgeCard = async (pl, reason) => { order.push(reason); return makeCard('peach', 'heart', 5); };
+    script(g, () => null);
+    await g.beginPhase(p);
+    check(order[0] === '兵粮寸断' && order[1] === '乐不思蜀', '【判定】后放置的延时锦囊先判定');
+  }
+  {
+    // 遗计：失去体力不触发
+    const g = mk(['guojia', 'caocao']);
+    const p = g.players[0];
+    let asked = false;
+    script(g, (seat, req) => { asked = true; return null; });
+    await g.loseHp(p, 1);
+    check(!asked, '【遗计】失去体力（苦肉等）不触发');
+  }
+  {
+    // 仁德：累计给出≥2张只回复一次
+    const g = mk(['liubei', 'caocao']);
+    const p = g.players[0];
+    p.hp = 2;
+    setHand(g, 0, ['slash', 'slash', 'slash', 'slash']);
+    script(g, (seat, req) => {
+      if (req.purpose === 'rende') return { ids: p.hand.slice(0, 2).map((c) => c.uid) };
+      if (req.purpose === 'allyTarget') return { ids: ['1'] };
+      return null;
+    });
+    await g.useSkill(p, 'rende');
+    await g.useSkill(p, 'rende');
+    check(p.hp === 3, '【仁德】每阶段给出不少于两张只回复1点体力');
+  }
+  {
+    // 鬼才改判后原判定牌进弃牌堆；鬼道可获得（连锁改判）
+    const g = mk(['simayi', 'zhangjiao', 'caocao']);
+    const sima = g.players[0]; const zhang = g.players[1];
+    const red = getRed(g, 'peach');
+    sima.hand = [red];
+    const black = getBlack(g, 'slash');
+    zhang.hand = [black];
+    const orig = makeCard('slash', 'spade', 7);
+    script(g, (seat, req) => {
+      if (req.purpose === 'guicai') return { ids: [red.uid] };
+      if (req.purpose === 'guidao') return { ids: [black.uid] };
+      return null;
+    });
+    const final = await g.askJudgeModify(g.players[2], orig, '乐不思蜀');
+    check(final.uid === black.uid && zhang.hand.includes(red), '【鬼道】连锁改判并获得被替换的牌');
   }
 }
 
@@ -1069,6 +1431,7 @@ async function testSoak() {
   testData();
   testPick();
   await testSkills();
+  await testEngineRules();
   await testSoak();
 
   console.log('\n—— 结果 ——');

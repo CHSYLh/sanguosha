@@ -12,6 +12,7 @@
  */
 const { CARD_META, isRed, isBlack, isSlashCard, cardText, cardView, slotOf } = require('./cards');
 const { SKILL_META } = require('./heroes');
+const { sleep } = require('./util');
 
 const SUITS = [
   { id: 'spade', label: '♠ 黑桃' },
@@ -47,9 +48,8 @@ async function dumpOne(G, chooser, victim, purpose = 'dump') {
   const id = ids && ids[0];
   if (!id) return false;
   if (id === 'random') {
-    const c = victim.hand.splice(Math.floor(Math.random() * victim.hand.length), 1)[0];
-    await G.trigger('cardLose', victim, { cards: [c] });
-    G.discardCard(c);
+    const c = victim.hand[Math.floor(Math.random() * victim.hand.length)];
+    if (c) await G.discardFromHand(victim, [c]);
   } else if (id.startsWith('eq:')) {
     await G.loseEquip(victim, id.slice(3));
   } else if (id.startsWith('jd:')) {
@@ -58,6 +58,7 @@ async function dumpOne(G, chooser, victim, purpose = 'dump') {
       victim.judge.splice(victim.judge.indexOf(j), 1);
       await G.trigger('cardLose', victim, { cards: [j] });
       G.discardCard(j);
+      await G.triggerAll('onDiscard', { cards: [j], fromSeat: victim.seat });
     }
   }
   G.log(`${victim.name} 的一张牌被弃置`);
@@ -96,13 +97,12 @@ const SKILLS = {
       for (const c of cards) G.players[seat].hand.push(c);
       p.turnFlags.rendeGiven = (p.turnFlags.rendeGiven || 0) + cards.length;
       G.log(`${p.name} 发动【仁德】，将 ${cards.length} 张牌交给 ${G.players[seat].name}`);
-      let healed = 0;
-      while (p.turnFlags.rendeGiven >= 2 && p.hp < p.maxHp) {
-        p.turnFlags.rendeGiven -= 2;
-        healOnce(G, p);
-        healed++;
+      // 官方规则：每阶段累计给出不少于两张牌时，只回复一次1点体力
+      if (p.turnFlags.rendeGiven >= 2 && !p.turnFlags.rendeHealed && p.hp < p.maxHp) {
+        p.turnFlags.rendeHealed = true;
+        G.heal(p, 1);
+        G.log(`${p.name} 因【仁德】回复1点体力`);
       }
-      if (healed) G.log(`${p.name} 因【仁德】回复 ${healed} 点体力`);
       await G.trigger('cardLose', p, { cards });
     },
   },
@@ -112,6 +112,7 @@ const SKILLS = {
   jiuyuan: {}, // 主公技，由引擎 resolveDying 实现
 
   wusheng: {
+    convertEquip: true, // 红色装备牌也可以当【杀】
     convert: (G, p, card, ctx) => {
       if ((ctx === 'slash' || ctx === 'play') && isRed(card)) return ['slash'];
       return [];
@@ -166,12 +167,24 @@ const SKILLS = {
   /* ==================== 魏 ==================== */
   jianxiong: {
     damaged: async (G, p, { card, source }) => {
-      // 无来源伤害（闪电等）不能发动；已进入弃牌堆或已被他人持有的牌不能再被获得
-      if (!source || source.dead) return;
-      if (!G.inLimbo(card)) return;   // 已进入弃牌堆或已被他人持有的牌不能再获得
+      // 无来源伤害（闪电等）不能发动；已被他人持有的牌不能再被获得
+      if (!source || source.dead || !card) return;
+      let got = null;
+      let fromDiscard = false;
+      if (G.inLimbo(card)) {
+        got = card;
+      } else {
+        // 官方规则：造成伤害的牌进入弃牌堆后（如借刀杀人/挑衅打出的杀），仍可获得
+        got = G.takeFromDiscard(card);
+        fromDiscard = !!got;
+      }
+      if (!got) return;
       const go = await G.askYesNo(p.seat, `是否发动【奸雄】获得造成此伤害的【${CARD_META[card.name].cn}】？`);
-      if (!go) return;
-      p.hand.push(card);
+      if (!go) {
+        if (fromDiscard) G.discardCard(got); // 放弃则放回弃牌堆
+        return;
+      }
+      p.hand.push(got);
       G.log(`${p.name} 发动【奸雄】，获得【${CARD_META[card.name].cn}】`);
     },
   },
@@ -261,27 +274,34 @@ const SKILLS = {
   },
 
   yiji: {
-    damaged: async (G, p) => {
+    damaged: async (G, p, { reason }) => {
+      // 失去体力（苦肉/崩坏等）不是伤害，不能发动【遗计】
+      if (reason === 'loseHp') return;
       const go = await G.askYesNo(p.seat, '是否发动【遗计】摸两张牌？');
       if (!go) return;
       G.drawCards(p, 2);
       G.log(`${p.name} 发动【遗计】，摸两张牌`);
-      const cands = G.alive().filter((x) => x !== p).map((x) => x.seat);
-      if (!cands.length || !p.hand.length) return;
-      const ids = await G.choose(p.seat, {
-        prompt: '【遗计】可选择至多两张手牌交给其他角色（不选则结束）', style: 'cards',
-        choices: handChoices(p), min: 0, max: Math.min(2, p.hand.length), optional: true, purpose: 'yijiCards',
-      });
-      if (!ids || !ids.length) return;
-      const seat = await G.choosePlayer(p.seat, {
-        prompt: '【遗计】选择获得牌的角色', purpose: 'allyTarget',
-        candidates: cands, optional: true,
-      });
-      if (seat === null) return;
-      const cards = ids.map((u) => p.hand.find((c) => c.uid === u)).filter(Boolean);
-      await G.takeFromHand(p, cards);
-      for (const c of cards) G.players[seat].hand.push(c);
-      G.log(`${p.name} 将 ${cards.length} 张牌交给 ${G.players[seat].name}`);
+      // 官方规则：分两次各将一张手牌交给其他角色（可以是同一人，也可以不给）
+      for (let i = 0; i < 2; i++) {
+        if (G.over || p.dead || !p.hand.length) return;
+        const cands = G.alive().filter((x) => x !== p).map((x) => x.seat);
+        if (!cands.length) return;
+        const ids = await G.choose(p.seat, {
+          prompt: `【遗计】第 ${i + 1} 步：选择一张手牌交给其他角色（可不给）`, style: 'cards',
+          choices: handChoices(p), min: 0, max: 1, optional: true, purpose: 'yijiCards',
+        });
+        if (!ids || !ids.length) continue;
+        const seat = await G.choosePlayer(p.seat, {
+          prompt: '【遗计】选择获得牌的角色', purpose: 'allyTarget',
+          candidates: cands, optional: true,
+        });
+        if (seat === null) continue;
+        const card = p.hand.find((c) => c.uid === ids[0]);
+        if (!card) continue;
+        await G.takeFromHand(p, [card]);
+        G.players[seat].hand.push(card);
+        G.log(`${p.name} 将 ${cardText(card)} 交给 ${G.players[seat].name}`);
+      }
     },
   },
 
@@ -340,12 +360,11 @@ const SKILLS = {
         }
       }
       if (handCards.length) {
-        G.removeFromHand(p, handCards);
-        for (const c of handCards) G.discardCard(c);
+        // 统一走弃置入口：触发【连营】【落英】等
+        await G.discardFromHand(p, handCards);
         n += handCards.length;
       }
       if (!n) return;
-      await G.trigger('cardLose', p, { cards: handCards });
       G.drawCards(p, n);
       G.log(`${p.name} 发动【制衡】，弃置 ${n} 张牌并摸 ${n} 张牌`);
     },
@@ -385,13 +404,19 @@ const SKILLS = {
       } else {
         G.log('猜对了！');
       }
-      target.hand.push(card);
-      G.log(`${target.name} 获得该牌`);
+      // 目标因反间伤害阵亡时，该牌进入弃牌堆而不是死者手牌
+      if (target.dead) {
+        G.discardCard(card);
+        await G.triggerAll('onDiscard', { cards: [card], fromSeat: p.seat });
+      } else {
+        target.hand.push(card);
+        G.log(`${target.name} 获得该牌`);
+      }
     },
   },
 
   kurou: {
-    canUse: (G, p) => p.hp > 1,
+    // 官方规则：体力为1时也可以发动（可能进入濒死被救回后继续摸牌）
     active: async (G, p) => {
       await G.loseHp(p, 1);
       if (!p.dead) {
@@ -430,7 +455,7 @@ const SKILLS = {
   },
 
   jieyin: {
-    oncePerTurn: true,
+    // 标准版【结姻】无次数限制
     canUse: (G, p) => p.hand.length >= 2 && G.alive().some((x) => x !== p && x.hero.gender === 'm' && x.hp < x.maxHp),
     active: async (G, p) => {
       const cands = G.alive().filter((x) => x !== p && x.hero.gender === 'm' && x.hp < x.maxHp);
@@ -446,22 +471,33 @@ const SKILLS = {
       });
       if (seat === null) return;
       const two = ids.slice(0, 2).map((u) => p.hand.find((c) => c.uid === u)).filter(Boolean);
-      G.removeFromHand(p, two);
-      for (const c of two) G.discardCard(c);
+      await G.discardFromHand(p, two);
       G.log(`${p.name} 发动【结姻】，与 ${G.players[seat].name} 各回复1点体力`);
       G.heal(p, 1);
       G.heal(G.players[seat], 1);
-      await G.trigger('cardLose', p, { cards: two });
     },
   },
 
   /* ==================== 群 ==================== */
   lijian: {
     oncePerTurn: true,
-    canUse: (G) => G.alive().filter((x) => x.hero.gender === 'm').length >= 2,
+    canUse: (G, p) => (p.hand.length > 0 || Object.values(p.equip).some(Boolean))
+      && G.alive().filter((x) => x.hero.gender === 'm').length >= 2,
     active: async (G, p) => {
       const males = G.alive().filter((x) => x.hero.gender === 'm');
       if (males.length < 2) return;
+      // 官方规则：需先弃置一张牌（手牌或装备）
+      const cost = await G.choose(p.seat, {
+        prompt: '【离间】弃置一张牌（手牌或装备）', style: 'mixed',
+        choices: [...handChoices(p), ...equipChoices(p)], min: 1, max: 1, optional: true, purpose: 'lijianCost',
+      });
+      if (!cost || !cost.length) return;
+      const cid = cost[0];
+      if (String(cid).startsWith('eq:')) await G.loseEquip(p, String(cid).slice(3));
+      else {
+        const c = p.hand.find((x) => x.uid === cid);
+        if (c) await G.discardFromHand(p, [c]);
+      }
       const s1 = await G.choosePlayer(p.seat, {
         prompt: '【离间】选择一名男性角色', purpose: 'enemyTarget',
         candidates: males.map((x) => x.seat), optional: true,
@@ -492,6 +528,7 @@ const SKILLS = {
   wushuang: {},
 
   jijiu: {
+    convertEquip: true, // 红色装备牌也可以当【桃】
     convert: (G, p, card, ctx) => {
       if (ctx === 'peach' && isRed(card) && G.currentSeat !== p.seat) return ['peach'];
       return [];
@@ -515,18 +552,12 @@ const SKILLS = {
         candidates: cands.map((x) => x.seat), optional: true,
       });
       if (seat === null || !card) return;
-      G.removeFromHand(p, [card]);
-      G.discardCard(card);
+      await G.discardFromHand(p, [card]);
       G.log(`${p.name} 发动【青囊】，令 ${G.players[seat].name} 回复1点体力`);
       G.heal(G.players[seat], 1);
-      await G.trigger('cardLose', p, { cards: [card] });
     },
   },
 };
-
-function healOnce(G, p) {
-  if (p.hp < p.maxHp) p.hp = Math.min(p.maxHp, p.hp + 1);
-}
 
 /* ==================== 新增武将技能 ==================== */
 Object.assign(SKILLS, {
@@ -539,6 +570,8 @@ Object.assign(SKILLS, {
     dealtDamage: async (G, p, { target }) => {
       if (!target || p.dead || p.hp >= p.maxHp) return;
       if (G.distance(p, target) > 1) return;
+      const go = await G.askYesNo(p.seat, `是否发动【狂骨】回复1点体力？`, { purpose: 'kuangu' });
+      if (!go) return;
       G.heal(p, 1);
       G.log(`${p.name} 发动【狂骨】，回复1点体力`);
     },
@@ -546,12 +579,13 @@ Object.assign(SKILLS, {
 
   tiaoxin: {
     oncePerTurn: true,
-    canUse: (G, p) => G.alive().some((x) => x !== p),
+    // 官方规则：目标须在你的攻击范围内
+    canUse: (G, p) => G.alive().some((x) => x !== p && G.canReach(p, x)),
     active: async (G, p) => {
-      const cands = G.alive().filter((x) => x !== p);
+      const cands = G.alive().filter((x) => x !== p && G.canReach(p, x));
       if (!cands.length) return;
       const seat = await G.choosePlayer(p.seat, {
-        prompt: '【挑衅】选择一名其他角色', purpose: 'enemyTarget',
+        prompt: '【挑衅】选择你攻击范围内的一名其他角色', purpose: 'enemyTarget',
         candidates: cands.map((x) => x.seat), optional: true,
       });
       if (seat === null) return;
@@ -561,8 +595,11 @@ Object.assign(SKILLS, {
         reason: 'tiaoxin', purpose: 'tiaoxin', initiator: p.seat, target: p.seat,
         prompt: `【挑衅】是否对 ${p.name} 使用一张【杀】？`,
       });
-      if (res) {
-        G.log(`${t.name} 使用了一张【杀】`);
+      if (res && res.card) {
+        // 这张【杀】需要正常结算：姜维出【闪】否则受到伤害（此杀无距离限制）
+        G.log(`${t.name} 对 ${p.name} 使用了一张【杀】`);
+        await G.useSlash(t, [p], res.card, { free: true });
+        if (!G.inPossession(res.card)) G.discardCard(res.card);
         return;
       }
       G.log(`${t.name} 未使用【杀】，${p.name} 弃置其一张牌`);
@@ -579,7 +616,9 @@ Object.assign(SKILLS, {
   huoshou: {}, // 由引擎 playCard（南蛮入侵）实现
 
   lieren: {
-    dealtDamage: async (G, p, { target }) => {
+    dealtDamage: async (G, p, { target, reason }) => {
+      // 官方规则：只有【杀】造成的伤害才能发动
+      if (reason !== '杀') return;
       if (!target || target.dead || !target.hand.length || !p.hand.length) return;
       const go = await G.askYesNo(p.seat, `是否发动【烈刃】与 ${target.name} 拼点？`, { purpose: 'lieren' });
       if (!go) return;
@@ -588,27 +627,59 @@ Object.assign(SKILLS, {
         G.log('【烈刃】拼点未获胜，技能失效');
         return;
       }
-      // 拼点本身会弃掉双方的牌，必须重新确认对方还有手牌
-      if (!target.hand.length) {
-        G.log('【烈刃】拼点后对方已无手牌');
+      // 拼点本身会弃掉双方的牌，必须重新确认对方还有牌
+      const choices = [];
+      if (target.hand.length) choices.push({ id: 'random', label: `随机手牌（${target.hand.length} 张）` });
+      choices.push(...equipChoices(target));
+      if (!choices.length) {
+        G.log('【烈刃】拼点后对方已无牌可获得');
         return;
       }
-      const c = target.hand.splice(Math.floor(Math.random() * target.hand.length), 1)[0];
+      const ids = await G.choose(p.seat, {
+        prompt: `【烈刃】选择获得 ${target.name} 的一张牌`, style: 'mixed',
+        choices, min: 1, max: 1, purpose: 'lierenGain',
+      });
+      const id = ids && ids[0];
+      if (!id) return;
+      let c = null;
+      if (id === 'random') {
+        c = target.hand.splice(Math.floor(Math.random() * target.hand.length), 1)[0];
+        if (c) await G.trigger('cardLose', target, { cards: [c] });
+      } else if (id.startsWith('eq:')) {
+        c = await G.loseEquip(target, id.slice(3), { discard: false });
+      }
       if (!c) return;
-      await G.trigger('cardLose', target, { cards: [c] });
       p.hand.push(c);
-      G.log(`${p.name} 发动【烈刃】，获得 ${target.name} 的一张手牌`);
+      G.log(`${p.name} 发动【烈刃】，获得 ${target.name} 的【${CARD_META[c.name].cn}】`);
     },
   },
 
   zaiqi: {
     insteadDraw: async (G, p) => {
-      if (p.hp >= p.maxHp) return false;
-      const go = await G.askYesNo(p.seat, '是否发动【再起】？放弃摸牌，改为回复1点体力',
-        { yesLabel: '回复体力', noLabel: '正常摸牌', purpose: 'zaiqi' });
+      const lost = p.maxHp - p.hp;
+      if (lost <= 0) return false;
+      const go = await G.askYesNo(p.seat, `是否发动【再起】？放弃摸牌，亮出牌堆顶 ${lost} 张牌，每有一张红桃回复1点体力`,
+        { yesLabel: '再起', noLabel: '正常摸牌', purpose: 'zaiqi' });
       if (!go) return false;
-      G.heal(p, 1);
-      G.log(`${p.name} 发动【再起】，放弃摸牌并回复1点体力`);
+      // 亮出牌堆顶 X 张（X为已损失体力值），红桃回血，其余弃置
+      const revealed = [];
+      for (let i = 0; i < lost; i++) {
+        if (!G.drawPile.length) G.reshuffle();
+        if (!G.drawPile.length) break;
+        revealed.push(G.drawPile.pop());
+      }
+      if (!revealed.length) return true;
+      G.emitFX({ type: 'zaiqiReveal', seat: p.seat, cards: revealed.map(cardView), hold: 1600 });
+      G.log(`${p.name} 发动【再起】，亮出 ${revealed.length} 张牌：${revealed.map(cardText).join('、')}`);
+      await sleep(1600);
+      let hearts = 0;
+      for (const c of revealed) if (c.suit === 'heart') hearts++;
+      if (hearts) {
+        G.heal(p, hearts);
+        G.log(`【再起】亮出 ${hearts} 张红桃，${p.name} 回复 ${hearts} 点体力`);
+      }
+      // 亮出的牌全部置入弃牌堆（来自牌堆，不属于任何角色，不触发【落英】）
+      for (const c of revealed) G.discardCard(c);
       return true;
     },
   },
@@ -648,9 +719,9 @@ Object.assign(SKILLS, {
       if (seat === null) return;
       const r = await G.pinDian(p, G.players[seat]);
       if (r > 0) {
-        p.turnFlags.tianyi = true;
-        p.turnFlags.noRangeLimit = true;
-        G.log(`${p.name} 发动【巧说】拼点获胜，本回合【杀】无次数限制且无距离限制`);
+        // 官方规则：下一张【杀】或单目标非延时锦囊可额外指定一个目标
+        p.turnFlags.qiaoshui = true;
+        G.log(`${p.name} 发动【巧说】拼点获胜，本回合下一张【杀】或单目标锦囊可额外指定一个目标`);
       } else {
         p.turnFlags.noSlash = true;
         G.log(`${p.name} 发动【巧说】拼点未获胜，本回合不能使用【杀】`);
@@ -689,13 +760,12 @@ Object.assign(SKILLS, {
 
   qiangxi: {
     oncePerTurn: true,
-    canUse: (G, p) => (p.hp > 1 || !!p.equip.weapon)
-      && G.alive().some((x) => x !== p && G.attackRange(p) >= G.distance(p, x)),
+    // 官方规则：体力为1时也可以失去体力发动（可能濒死）
+    canUse: (G, p) => G.alive().some((x) => x !== p && G.attackRange(p) >= G.distance(p, x)),
     active: async (G, p) => {
       const opts = [];
-      if (p.hp > 1) opts.push({ id: 'hp', label: '失去1点体力' });
+      opts.push({ id: 'hp', label: '失去1点体力' });
       if (p.equip.weapon) opts.push({ id: 'weapon', label: `弃置武器【${CARD_META[p.equip.weapon.name].cn}】` });
-      if (!opts.length) return;
       const mode = await G.choose(p.seat, {
         prompt: '【强袭】选择发动方式', choices: opts, min: 1, max: 1, purpose: 'qiangxiMode',
       });
@@ -714,25 +784,67 @@ Object.assign(SKILLS, {
     },
   },
 
-  duanliang: { convert: (G, p, card, ctx) => (ctx === 'play' && isBlack(card) ? ['bingliang'] : []) },
+  duanliang: {
+    // 官方规则：黑色基本牌或锦囊牌才能当【兵粮寸断】（装备牌不行）
+    convert: (G, p, card, ctx) => {
+      if (ctx !== 'play' || !isBlack(card)) return [];
+      const t = CARD_META[card.name].type;
+      return (t === 'basic' || t === 'scroll') ? ['bingliang'] : [];
+    },
+  },
 
   yizhong: {}, // 由引擎 askJink 实现
 
   shensu: {
-    insteadDraw: async (G, p) => {
+    // 第一段：跳过判定阶段和摸牌阶段，视为使用一张【杀】（无距离限制）
+    turnBegin: async (G, p) => {
       const cands = G.alive().filter((x) => x !== p);
-      if (!cands.length) return false;
-      const go = await G.askYesNo(p.seat, '是否发动【神速】？跳过摸牌，视为对一名其他角色使用一张【杀】',
-        { yesLabel: '神速', noLabel: '正常摸牌', purpose: 'shensu' });
-      if (!go) return false;
+      if (!cands.length) return;
+      const go = await G.askYesNo(p.seat, '是否发动【神速】？跳过判定阶段和摸牌阶段，视为对一名其他角色使用一张【杀】',
+        { yesLabel: '神速', noLabel: '不发动', purpose: 'shensu' });
+      if (!go) return;
       const seat = await G.choosePlayer(p.seat, {
-        prompt: '【神速】选择【杀】的目标', purpose: 'enemyTarget',
+        prompt: '【神速】选择【杀】的目标（无距离限制）', purpose: 'enemyTarget',
         candidates: cands.map((x) => x.seat), optional: true,
       });
-      if (seat === null) return false;
-      G.log(`${p.name} 发动【神速】，视为对 ${G.players[seat].name} 使用一张【杀】`);
+      if (seat === null) return;
+      p.turnFlags.skipJudge = true;
+      p.turnFlags.skipDraw = true;
+      G.log(`${p.name} 发动【神速】，跳过判定与摸牌阶段，视为对 ${G.players[seat].name} 使用一张【杀】`);
       await G.useSlash(p, [G.players[seat]], null, { free: true });
-      return true;
+    },
+    // 第二段：跳过出牌阶段并弃置一张武器牌，视为使用一张【杀】（无距离限制）
+    playBegin: async (G, p) => {
+      if (p.turnFlags.skipPlay) return;
+      const weapons = [];
+      if (p.equip.weapon) weapons.push({ id: 'eq:weapon', label: `装备·${CARD_META[p.equip.weapon.name].cn}`, card: cardView(p.equip.weapon) });
+      for (const c of p.hand) {
+        if (CARD_META[c.name].sub === 'weapon') weapons.push({ id: c.uid, label: cardText(c), card: cardView(c) });
+      }
+      if (!weapons.length) return;
+      const cands = G.alive().filter((x) => x !== p);
+      if (!cands.length) return;
+      const go = await G.askYesNo(p.seat, '是否发动【神速】？跳过出牌阶段并弃置一张武器牌，视为对一名其他角色使用一张【杀】',
+        { yesLabel: '神速', noLabel: '不发动', purpose: 'shensu2' });
+      if (!go) return;
+      const wid = await G.choose(p.seat, {
+        prompt: '【神速】选择弃置的武器牌', style: 'mixed', choices: weapons, min: 1, max: 1, purpose: 'shensu2Weapon',
+      });
+      if (!wid || !wid.length) return;
+      const seat = await G.choosePlayer(p.seat, {
+        prompt: '【神速】选择【杀】的目标（无距离限制）', purpose: 'enemyTarget',
+        candidates: cands.map((x) => x.seat), optional: true,
+      });
+      if (seat === null) return;
+      const id = wid[0];
+      if (String(id).startsWith('eq:')) await G.loseEquip(p, 'weapon');
+      else {
+        const c = p.hand.find((x) => x.uid === id);
+        if (c) await G.discardFromHand(p, [c]);
+      }
+      p.turnFlags.skipPlay = true;
+      G.log(`${p.name} 发动【神速】，跳过出牌阶段，视为对 ${G.players[seat].name} 使用一张【杀】`);
+      await G.useSlash(p, [G.players[seat]], null, { free: true });
     },
   },
 
@@ -799,19 +911,27 @@ Object.assign(SKILLS, {
 
   jushou: {
     turnEnd: async (G, p) => {
-      const go = await G.askYesNo(p.seat, '是否发动【据守】？摸三张牌，然后跳过下一个回合的摸牌阶段',
+      const go = await G.askYesNo(p.seat, '是否发动【据守】？摸三张牌，然后将武将牌翻面（跳过下一个回合）',
         { yesLabel: '据守', noLabel: '不发动', purpose: 'jushou' });
       if (!go) return;
       G.drawCards(p, 3);
-      p.__skipNextDraw = true;
-      G.log(`${p.name} 发动【据守】，摸三张牌`);
+      // 官方规则：翻面——跳过下一个完整回合
+      p.__flipNext = true;
+      G.emitFX({ type: 'flip', seat: p.seat, faceUp: false });
+      G.log(`${p.name} 发动【据守】，摸三张牌并翻面`);
     },
   },
 
   /* ---------- 吴 ---------- */
-  qixi: { convert: (G, p, card, ctx) => (ctx === 'play' && isBlack(card) ? ['dismantle'] : []) },
+  qixi: {
+    convertEquip: true, // 黑色装备牌也可以当【过河拆桥】
+    convert: (G, p, card, ctx) => (ctx === 'play' && isBlack(card) ? ['dismantle'] : []),
+  },
 
-  guose: { convert: (G, p, card, ctx) => (ctx === 'play' && card.suit === 'diamond' ? ['lebu'] : []) },
+  guose: {
+    convertEquip: true, // 方块装备牌也可以当【乐不思蜀】
+    convert: (G, p, card, ctx) => (ctx === 'play' && card.suit === 'diamond' ? ['lebu'] : []),
+  },
 
   tianyi: {
     oncePerTurn: true,
@@ -827,7 +947,8 @@ Object.assign(SKILLS, {
       const r = await G.pinDian(p, G.players[seat]);
       if (r > 0) {
         p.turnFlags.tianyi = true;
-        G.log(`${p.name} 发动【天义】拼点获胜，本回合【杀】无次数限制且可额外指定一个目标`);
+        p.turnFlags.noRangeLimit = true;
+        G.log(`${p.name} 发动【天义】拼点获胜，本回合【杀】无距离限制、无次数限制且可额外指定一个目标`);
       } else {
         p.turnFlags.noSlash = true;
         G.log(`${p.name} 发动【天义】拼点未获胜，本回合不能使用【杀】`);
@@ -841,7 +962,7 @@ Object.assign(SKILLS, {
       if (lost <= 0) return;
       const cands = G.alive().filter((x) => x !== p).map((x) => x.seat);
       if (!cands.length) return;
-      const go = await G.askYesNo(p.seat, `是否发动【英魂】？令一名其他角色摸 ${lost} 张牌，然后其弃置一张牌`,
+      const go = await G.askYesNo(p.seat, `是否发动【英魂】？令一名其他角色摸牌并弃牌（X=${lost}）`,
         { purpose: 'yinghun' });
       if (!go) return;
       const seat = await G.choosePlayer(p.seat, {
@@ -849,18 +970,37 @@ Object.assign(SKILLS, {
       });
       if (seat === null) return;
       const t = G.players[seat];
-      G.drawCards(t, lost);
-      G.log(`${p.name} 发动【英魂】，${t.name} 摸 ${lost} 张牌`);
-      if (!t.hand.length) return;
+      // 官方规则：由孙坚选择模式——摸X弃1，或摸1弃X
+      const modes = [{ id: 'drawX', label: `摸 ${lost} 张牌，然后弃置 1 张牌` }];
+      if (lost > 1) modes.push({ id: 'draw1', label: `摸 1 张牌，然后弃置 ${lost} 张牌` });
+      let mode = 'drawX';
+      if (modes.length > 1) {
+        const ms = await G.choose(p.seat, { prompt: '【英魂】选择模式', choices: modes, min: 1, max: 1, purpose: 'yinghunMode', extra: { yinghunTarget: seat } });
+        mode = (ms && ms[0]) || 'drawX';
+      }
+      const drawN = mode === 'drawX' ? lost : 1;
+      const dumpN = mode === 'drawX' ? 1 : lost;
+      G.drawCards(t, drawN);
+      G.log(`${p.name} 发动【英魂】，${t.name} 摸 ${drawN} 张牌`);
+      // 弃置的牌可以是手牌或装备
+      const pool = [...handChoices(t), ...equipChoices(t)];
+      if (!pool.length) return;
+      const n = Math.min(dumpN, pool.length);
       const ids = await G.choose(t.seat, {
-        prompt: '【英魂】弃置一张手牌', style: 'cards', choices: handChoices(t), min: 1, max: 1, purpose: 'discard',
+        prompt: `【英魂】弃置 ${n} 张牌（手牌或装备）`, style: 'mixed', choices: pool, min: n, max: n, purpose: 'discard',
       });
-      if (ids && ids.length) await G.discardFromHand(t, [t.hand.find((c) => c.uid === ids[0])]);
+      for (const id of (ids || []).slice(0, n)) {
+        if (String(id).startsWith('eq:')) await G.loseEquip(t, String(id).slice(3));
+        else {
+          const c = t.hand.find((x) => x.uid === id);
+          if (c) await G.discardFromHand(t, [c]);
+        }
+      }
     },
   },
 
   tianxiang: {
-    beforeDamage: async (G, p, { source, amount }) => {
+    beforeDamage: async (G, p, { source, amount, card, reason, element }) => {
       if (p.dead || G.__tianxiangBusy) return false;
       const hearts = p.hand.filter((c) => c.suit === 'heart');
       const cands = G.alive().filter((x) => x !== p);
@@ -873,20 +1013,28 @@ Object.assign(SKILLS, {
         choices: hearts.map((c) => ({ id: c.uid, label: cardText(c), card: cardView(c) })),
       });
       if (!ids || !ids.length) return false;
-      const card = p.hand.find((c) => c.uid === ids[0]);
-      if (!card) return false;
+      const card2 = p.hand.find((c) => c.uid === ids[0]);
+      if (!card2) return false;
       const seat = await G.choosePlayer(p.seat, {
         prompt: '【天香】选择承担伤害的角色', purpose: 'allyTarget',
         candidates: cands.map((x) => x.seat), optional: true,
       });
       if (seat === null) return false;
-      await G.discardFromHand(p, [card]);
+      await G.discardFromHand(p, [card2]);
       const t = G.players[seat];
       G.log(`${p.name} 发动【天香】，将 ${amount} 点伤害转移给 ${t.name}`);
       G.__tianxiangBusy = true;
-      await G.applyDamage({ source, target: t, amount, card: null, reason: '天香' });
+      // 转移的伤害保留来源 / 牌 / 属性（火杀转移后仍是火焰伤害）
+      await G.applyDamage({ source, target: t, amount, card, reason, element });
       G.__tianxiangBusy = false;
-      if (!t.dead) G.drawCards(t, amount);
+      // 官方规则：目标摸等同于其已损失体力值的牌
+      if (!t.dead) {
+        const lost = t.maxHp - t.hp;
+        if (lost > 0) {
+          G.drawCards(t, lost);
+          G.log(`${t.name} 因【天香】摸 ${lost} 张牌（已损失体力值）`);
+        }
+      }
       return true;
     },
   },
@@ -917,7 +1065,11 @@ Object.assign(SKILLS, {
 
   guidao: {}, // 由引擎 askJudgeModify 实现
 
-  yicong: { modifyDistance: (G, p) => (p.hp >= 3 ? -1 : 1) },
+  yicong: {
+    // 官方规则：体力>2时，其他角色到你的距离+1（防御）；体力≤2时，你到其他角色的距离-1（进攻）
+    modifyDistance: (G, p) => (p.hp <= 2 ? -1 : 0),
+    modifyDistanceFrom: (G, p) => (p.hp >= 3 ? 1 : 0),
+  },
 
   weimu: {}, // 由引擎 canBeTarget 实现
   wansha: {}, // 由引擎 resolveDying 实现
@@ -946,12 +1098,22 @@ Object.assign(SKILLS, {
 
   yaowu: {
     damaged: async (G, p, { source, card }) => {
+      // 官方规则：只有红色【杀】造成的伤害触发，由伤害来源选择回复1点体力或摸一张牌
       if (!source || source === p || source.dead) return;
-      if (!card || !isSlashCard(card.name)) return;
-      if (isRed(card)) {
+      if (!card || !isSlashCard(card.name) || !isRed(card)) return;
+      const ch = [
+        { id: 'heal', label: '回复1点体力' },
+        { id: 'draw', label: '摸一张牌' },
+        { id: 'no', label: '不发动' },
+      ];
+      const ids = await G.choose(source.seat, {
+        prompt: `【耀武】${p.name} 受到红色【杀】伤害，你可以：`, choices: ch, min: 1, max: 1, purpose: 'yaowuChoice',
+      });
+      const pick = ids && ids[0];
+      if (pick === 'heal') {
         G.heal(source, 1);
         G.log(`【耀武】生效，${source.name} 回复1点体力`);
-      } else {
+      } else if (pick === 'draw') {
         G.drawCards(source, 1);
         G.log(`【耀武】生效，${source.name} 摸一张牌`);
       }
@@ -965,11 +1127,22 @@ Object.assign(SKILLS, {
       const alive = G.alive();
       if (alive.length < 2) return;
       const min = Math.min(...alive.map((x) => x.hp));
-      if (p.hp === min) {
-        if (p.hp < p.maxHp) {
-          G.heal(p, 1);
-          G.log(`${p.name} 因【崩坏】体力最低，回复1点体力`);
-        }
+      // 官方规则：体力不是全场最低（并列最低算最低）时，选择失去1点体力或1点体力上限
+      if (p.hp <= min) return;
+      const ch = [
+        { id: 'hp', label: '失去1点体力' },
+        { id: 'maxHp', label: '失去1点体力上限' },
+      ];
+      const ids = await G.choose(p.seat, {
+        prompt: '【崩坏】你的体力不是全场最低，请选择：', choices: ch, min: 1, max: 1, purpose: 'benghuaiMode',
+      });
+      const pick = (ids && ids[0]) || 'hp';
+      if (pick === 'maxHp') {
+        p.maxHp = Math.max(0, p.maxHp - 1);
+        if (p.hp > p.maxHp) p.hp = p.maxHp;
+        G.log(`${p.name} 因【崩坏】失去1点体力上限（当前 ${p.hp}/${p.maxHp}）`);
+        G.emitFX({ type: 'maxHpDown', seat: p.seat, maxHp: p.maxHp });
+        if (p.hp <= 0) await G.resolveDying(p, null);
       } else {
         G.log(`${p.name} 因【崩坏】失去1点体力`);
         await G.loseHp(p, 1);
@@ -1001,7 +1174,7 @@ Object.assign(SKILLS, {
       G.log(`${p.name} 发动【明策】，将 ${cardText(card)} 交给 ${t.name}`);
       const vics = G.alive().filter((x) => x !== t && G.attackRange(t) >= G.distance(t, x)).map((x) => x.seat);
       const ch = [];
-      if (vics.length) ch.push({ id: 'slash', label: '对其攻击范围内一名角色造成1点伤害' });
+      if (vics.length) ch.push({ id: 'slash', label: '视为对其攻击范围内一名角色使用【杀】（由你指定目标）' });
       ch.push({ id: 'draw', label: '摸一张牌' });
       const pick = await G.choose(t.seat, { prompt: '【明策】请选择', choices: ch, min: 1, max: 1, purpose: 'mingceChoice' });
       if (pick && pick[0] === 'slash' && vics.length) {
@@ -1009,8 +1182,9 @@ Object.assign(SKILLS, {
           prompt: `【明策】选择 ${t.name} 攻击的目标`, purpose: 'enemyTarget', candidates: vics, optional: true,
         });
         if (v !== null) {
-          G.log(`【明策】${t.name} 对 ${G.players[v].name} 造成1点伤害`);
-          await G.applyDamage({ source: t, target: G.players[v], amount: 1, card: null, reason: '明策' });
+          G.log(`【明策】${t.name} 视为对 ${G.players[v].name} 使用一张【杀】`);
+          // 官方规则：视为使用【杀】——目标可以出【闪】响应，触发武器效果
+          await G.useSlash(t, [G.players[v]], null, { free: true });
         }
       } else {
         G.drawCards(t, 1);

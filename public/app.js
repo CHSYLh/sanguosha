@@ -213,7 +213,7 @@
           <span class="si-name">${esc(p.name)}${p.isAI ? ' <span class="si-tag">(人机)</span>' : ''}</span>
           ${isHost && r.status === 'lobby' && p.isAI ? `<button class="btn btn-xs" data-kick="${p.seat}">移除</button>` : ''}
         </div>
-        <div class="si-hero">${p.hero ? `${esc(p.hero.name)} · ${COUNTRY[p.hero.country]} · ${p.hero.hp}血` : '未选将'}</div>
+        <div class="si-hero">${p.hero ? `<img src="img/heroes/${p.hero.id}.webp" alt="" onerror="this.remove()">${esc(p.hero.name)} · ${COUNTRY[p.hero.country]} · ${p.hero.hp}血` : '未选将'}</div>
         <div class="si-tag">${p.isAI ? '由电脑控制' : (p.connected ? '在线' : '掉线')} · 座位 ${p.seat + 1}</div>
         ${bubble ? `<div class="si-bubble">${esc(bubble.text)}</div>` : ''}
       </div>`;
@@ -242,20 +242,26 @@
   function showHeroModal(heroes, deadline) {
     $('#hero-options').innerHTML = heroes.map((h) => `
       <div class="hero-card ${h.taken ? 'taken' : ''}" data-hero="${h.taken ? '' : h.id}">
-        <div class="hc-top">
-          <span class="hc-name">${esc(h.name)}</span>
-          <span class="hc-country">${COUNTRY[h.country]}</span>
-          <span class="hc-hp">${h.hp} 体力</span>
+        <div class="hc-portrait">
+          <span class="hc-flag ${h.country}">${COUNTRY[h.country]}</span>
+          <img src="img/heroes/${h.id}.webp" alt="" onerror="this.remove()">
+          ${h.taken ? '<span class="hc-taken">已被他人选择</span>' : ''}
         </div>
-        <div class="hc-skills">
-          ${(h.skills || []).map((s) => `
-            <div class="hc-skill">
-              <span class="sk-name">【${esc(s.cn)}】</span>
-              <span class="sk-type">${SKILL_TYPE_CN[s.type] || ''}</span>
-              <div class="sk-desc">${esc(s.desc)}</div>
-            </div>`).join('')}
+        <div class="hc-body">
+          <div class="hc-top">
+            <span class="hc-name">${esc(h.name)}</span>
+            <span class="hc-country">${COUNTRY[h.country]}</span>
+            <span class="hc-hp">${h.hp} 体力</span>
+          </div>
+          <div class="hc-skills">
+            ${(h.skills || []).map((s) => `
+              <div class="hc-skill">
+                <span class="sk-name">【${esc(s.cn)}】</span>
+                <span class="sk-type">${SKILL_TYPE_CN[s.type] || ''}</span>
+                <div class="sk-desc">${esc(s.desc)}</div>
+              </div>`).join('')}
+          </div>
         </div>
-        ${h.taken ? '<div class="hc-taken">已被他人选择</div>' : ''}
       </div>`).join('');
     $('#modal-hero').classList.add('show');
     clearInterval(pickTimer);
@@ -299,14 +305,16 @@
     </div>`;
   }
 
-  /** 装备小标签，可点击查看效果；按槽位着色并加边框以便区分 */
-  function equipMinis(eq, clickable) {
+  /** 装备小标签，可点击查看效果；按槽位着色并加边框以便区分。
+   *  convertUids: 本回合可转化使用的装备牌 uid 集合（武圣/奇袭/国色），加金边提示可直接点击出牌 */
+  function equipMinis(eq, clickable, convertUids) {
     const out = [];
     const map = { weapon: '武', armor: '防', horsePlus: '+1', horseMinus: '-1' };
     for (const k of ['weapon', 'armor', 'horsePlus', 'horseMinus']) {
       if (eq && eq[k]) {
         const c = eq[k];
-        out.push(`<span class="mini eq-${k}" ${clickable ? `data-info-card="${c.uid}" data-info-card-obj="1" title="${esc(c.cn)}：${esc(c.desc)}"` : `title="${esc(c.cn)}：${esc(c.desc)}"`}>${map[k]}·${esc(c.cn)}</span>`);
+        const conv = convertUids && convertUids.has(c.uid);
+        out.push(`<span class="mini eq-${k}${conv ? ' eq-convert' : ''}" ${conv ? `data-eqplay="${c.uid}" title="点击当作转化牌使用"` : ''} ${clickable ? `data-info-card="${c.uid}" data-info-card-obj="1" title="${esc(c.cn)}：${esc(c.desc)}"` : `title="${esc(c.cn)}：${esc(c.desc)}"`}>${map[k]}·${esc(c.cn)}</span>`);
       }
     }
     return out.join('');
@@ -324,6 +332,22 @@
     };
   }
 
+  /** 武将头像:有图用图,加载失败/无图时回退为姓氏印章 */
+  function avatarHtml(hero, cls) {
+    if (!hero) return `<div class="${cls}"><span class="av-fallback">?</span></div>`;
+    const initial = esc(hero.name.slice(0, 1));
+    return `<div class="${cls}"><span class="av-fallback">${initial}</span><img src="img/heroes/${hero.id}.webp" alt="" onerror="this.remove()"></div>`;
+  }
+
+  /** 体力珠:实心=当前体力,主公为金色 */
+  function hpPips(pl) {
+    let s = '';
+    for (let i = 0; i < pl.maxHp; i++) {
+      s += `<span class="pip${i < pl.hp ? ' on' : ''}${pl.role === 'lord' ? ' lord' : ''}"></span>`;
+    }
+    return `<span class="hp-pips">${s}</span>`;
+  }
+
   function seatHtml(pl, g) {
     const cls = ['seat'];
     const anim = seatAnimClass(pl.seat);
@@ -336,19 +360,22 @@
     if (state.sel && state.sel.targets && state.sel.targets.includes(pl.seat)) cls.push('chosen');
     const role = pl.role || 'unknown';
     const dist = g.me && g.me.dist && g.me.dist[pl.seat] !== undefined ? `距离${g.me.dist[pl.seat]}` : '';
-    return `<div class="${cls.join(' ')}" data-seat="${pl.seat}" data-seat-idx="${pl.ringIdx}">
+    const country = pl.hero ? pl.hero.country : '';
+    return `<div class="${cls.join(' ')}" data-seat="${pl.seat}" data-seat-idx="${pl.ringIdx}" data-country="${country}">
       <div class="s-head">
-        <span class="s-name">${esc(pl.name)}${pl.isAI ? '(机)' : ''}</span>
+        ${avatarHtml(pl.hero, 's-avatar')}
+        <span class="s-name" title="${esc(pl.name)}">${esc(pl.name)}${pl.isAI ? '(机)' : ''}</span>
         <span class="role-badge ${role}">${ROLE_CN[role] || '?'}</span>
       </div>
       <div class="s-hero">
         ${pl.hero ? `<span data-info-hero="${pl.seat}">${esc(pl.hero.name)}<span class="muted">[${COUNTRY[pl.hero.country]}]</span></span>` : '-'}
         ${pl.hero ? `<span class="info-btn" data-info-hero="${pl.seat}" title="查看武将技能">?</span>` : ''}
       </div>
-      <div class="s-hp">体力 <b>${pl.hp}</b>/${pl.maxHp} · ✋${pl.handCount} ${dist ? '· ' + dist : ''}</div>
+      <div class="s-hp">${hpPips(pl)}<b>${pl.hp}</b>/${pl.maxHp} · ✋${pl.handCount}${dist ? ' · ' + dist : ''}</div>
       <div class="s-row">${equipMinis(pl.equip, true)}</div>
       ${pl.judge && pl.judge.length ? `<div class="s-row">${pl.judge.map((j) => `<span class="mini judge" data-info-card="${j.uid}" data-info-card-obj="1" title="${esc(j.desc)}">${esc(j.cn)}</span>`).join('')}</div>` : ''}
       ${pl.dead ? '<div class="s-row"><span class="mini">已阵亡</span></div>' : ''}
+      ${pl.flipped && !pl.dead ? '<div class="flip-mark">翻面</div>' : ''}
       ${state.chatBubbles[pl.seat] ? `<div class="seat-bubble">${esc(state.chatBubbles[pl.seat].text)}</div>` : ''}
     </div>`;
   }
@@ -438,7 +465,7 @@
     const known = p.role !== 'unknown';
     $('#info-title').textContent = p.hero.name;
     $('#info-sub').textContent = `${COUNTRY[p.hero.country]} · 体力上限 ${p.maxHp} · ${p.name}${p.isAI ? '（人机）' : ''}`;
-    $('#info-card-preview').innerHTML = `<div class="hero-avatar">${esc(p.hero.name.slice(0, 1))}</div>`;
+    $('#info-card-preview').innerHTML = `<div class="hero-avatar"><span class="av-fallback">${esc(p.hero.name.slice(0, 1))}</span>${p.hero ? `<img src="img/heroes/${p.hero.id}.webp" alt="" onerror="this.remove()">` : ''}</div>`;
     $('#info-body').innerHTML = `
       <div class="info-sec">
         <h5>状态</h5>
@@ -623,24 +650,37 @@
       </div>`;
   }
 
-  /* ---------- 五谷丰登：公示所有牌 ---------- */
-  function showHarvestReveal(cards, hold) {
+  /* ---------- 技能发动书法横幅 ---------- */
+  function showSkillBanner(cn) {
+    const layer = $('#fx-layer');
+    if (!layer) return;
+    const node = document.createElement('div');
+    node.className = 'fx-skill-banner';
+    node.textContent = cn;
+    layer.appendChild(node);
+    setTimeout(() => node.remove(), 1700);
+  }
+
+  /* ---------- 公示牌(五谷丰登 / 再起亮牌) ---------- */
+  function showReveal(cards, hold, title, sub) {
     const layer = $('#fx-layer');
     if (!layer || !cards.length) return;
     const node = document.createElement('div');
     node.className = 'fx-reveal';
-    node.innerHTML = `<div class="fr-title">五谷丰登 · 公示</div>
+    node.innerHTML = `<div class="fr-title">${esc(title)}${sub ? ' · ' + esc(sub) : ''}</div>
       <div class="fr-cards">${cards.map((c) => `
         <div class="card ${c.color === 'red' ? 'red' : 'black'} ${typeCls(c)}" style="cursor:default">${cardInner(c)}</div>`).join('')}</div>`;
     layer.appendChild(node);
-    // 居中显示
     requestAnimationFrame(() => {
-      const lr = layer.getBoundingClientRect();
       node.style.left = '50%';
       node.style.top = '50%';
-      void lr;
     });
     setTimeout(() => node.remove(), hold + 300);
+  }
+
+  /* ---------- 五谷丰登：公示所有牌 ---------- */
+  function showHarvestReveal(cards, hold) {
+    showReveal(cards, hold, '五谷丰登 · 公示', '');
   }
 
   /* ---------- 判定生效 / 失效 ---------- */
@@ -776,6 +816,7 @@
         break;
       case 'skill':
         floatText(fx.seat, fx.cn || '技能', 'heal');
+        showSkillBanner(fx.cn || '技能');
         break;
       case 'equip':
         showPlayedCard({ seat: fx.seat, card: fx.card, targets: [] });
@@ -814,6 +855,19 @@
         break;
       case 'turn':
         if (fx.seat === mySeat) toast('轮到你的回合');
+        break;
+      case 'zaiqiReveal':
+        showReveal(fx.cards || [], fx.hold || 1600, '再起 · 亮牌', '红桃回复体力');
+        break;
+      case 'judgeReplace':
+        showBanner(`${whoName(fx.bySeat)} 发动【${fx.skill === 'guidao' ? '鬼道' : '鬼才'}】改判`, 'wuxie', 1800);
+        break;
+      case 'flip':
+        flashSeat(fx.seat, fx.faceUp ? 'heal' : 'dying', 900);
+        floatText(fx.seat, fx.faceUp ? '翻回' : '翻面', 'heal');
+        break;
+      case 'maxHpDown':
+        floatText(fx.seat, '上限-1', 'dmg');
         break;
       default:
         break;
@@ -869,17 +923,20 @@
 
     const skills = (me.skills || []).filter((s) => s.type === 'active' || s.type === 'lord');
     const skillAvailable = isTurn && p.actions ? p.actions.filter((a) => a.type === 'skill').map((a) => a.skill) : [];
+    // 本回合可转化使用的装备（武圣红色装备当杀等）
+    const convertUids = new Set(isTurn && p.actions ? p.actions.filter((a) => a.type === 'card' && a.fromEquip).map((a) => a.cardId) : []);
 
     $('#self-area').innerHTML = `
       <div class="self-top">
-        <span class="me-hero">${esc(me.hero ? me.hero.name : '')}</span>
-        <span class="me-tag">体力 <b style="color:#ff8a8a">${me.hp}</b>/${me.maxHp}</span>
+        <span class="me-hero">${me.hero ? `<img src="img/heroes/${me.hero.id}.webp" alt="" onerror="this.remove()">` : ''}${esc(me.hero ? me.hero.name : '')}</span>
+        <span class="me-tag">${hpPips(me)} <b style="color:#ff8a8a">${me.hp}</b>/${me.maxHp}</span>
         <span class="me-tag">手牌 ${g.me.hand.length}</span>
-        <span class="me-tag">攻击范围 ${me.attackRange}</span>
+        <span class="me-tag me-tag-range">攻击范围 ${me.attackRange}</span>
         <span class="me-tag">身份 ${ROLE_CN[g.me.role]}</span>
+        ${me.flipped ? '<span class="me-tag" style="color:var(--gold)">翻面</span>' : ''}
         ${me.dead ? '<span class="me-tag">已阵亡</span>' : ''}
       </div>
-      <div class="me-equips">${equipMinis(me.equip, true) || '<span class="muted">（无装备）</span>'}</div>
+      <div class="me-equips">${equipMinis(me.equip, true, convertUids) || '<span class="muted">（无装备）</span>'}</div>
       <div class="skill-btns">
         ${skills.map((s) => `<button class="btn btn-xs ${skillAvailable.includes(s.id) ? 'btn-gold' : ''}" ${skillAvailable.includes(s.id) ? '' : 'disabled'} data-skill="${s.id}" title="${esc(s.desc)}">${esc(s.cn)}</button>`).join('')}
       </div>
@@ -937,7 +994,7 @@
   function doPlay() {
     const s = state.sel;
     if (!s || !selReady()) return;
-    const payload = { type: 'card', as: s.as, cardId: s.uid || null, targets: s.targets, extraCards: s.extra };
+    const payload = { type: 'card', as: s.as, cardId: s.uid || null, targets: s.targets, extraCards: s.extra, fromEquip: s.action.fromEquip || undefined };
     state.sel = null;
     window.SGS_Sound && window.SGS_Sound.play('click');
     socket.emit('game:action', payload);
@@ -1019,7 +1076,7 @@
       body += `<button class="btn btn-sm" data-act="cancel">取消</button>`;
     }
     const left = leftSeconds(g.pendingPublic);
-    body = `<span class="turn-timer" id="turn-countdown">${left}s</span>` + body;
+    body = `<span class="turn-timer" id="turn-countdown">${g.pendingPublic ? left + 's' : ''}</span>` + body;
     body += `<div class="p-act"><button class="btn btn-sm" data-act="endturn">结束回合</button></div>`;
     box.innerHTML = `<div class="p-title">${title}</div><div class="p-body">${body}</div>`;
   }
@@ -1102,6 +1159,10 @@
 
   /* ---------- 事件委托 ---------- */
   document.addEventListener('click', (e) => {
+    // 装备转化出牌（武圣/奇袭/国色）：金边装备标签直接点击使用
+    const eqPlay = e.target.closest('[data-eqplay]');
+    if (eqPlay) { e.stopPropagation(); onCardClick(eqPlay.dataset.eqplay); return; }
+
     // 查看卡牌效果（手牌右上角 ? 或任意装备 / 判定牌标签）
     const infoCard = e.target.closest('[data-info-card]');
     if (infoCard) { e.stopPropagation(); showCardInfo(infoCard.dataset.infoCard); return; }
@@ -1216,7 +1277,7 @@
     const group = g.winner === 'lord' ? ['lord', 'loyal'] : [g.winner];
     $('#result-body').innerHTML = g.players.map((p) => `
       <div class="res-row ${group.includes(p.role) ? 'win' : ''}">
-        <span>${esc(p.name)}${p.isAI ? '（人机）' : ''} · ${p.hero ? esc(p.hero.name) : '-'}</span>
+        <span>${p.hero ? `<img src="img/heroes/${p.hero.id}.webp" alt="" onerror="this.remove()">` : ''}${esc(p.name)}${p.isAI ? '（人机）' : ''} · ${p.hero ? esc(p.hero.name) : '-'}</span>
         <span style="color:${roleColor(p.role)}">${ROLE_CN[p.role]}${p.dead ? ' · 阵亡' : ''}</span>
       </div>`).join('');
     $('#btn-rematch').style.display = isHost ? 'block' : 'none';

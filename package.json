@@ -13,7 +13,9 @@
     "test:ui": "node tools/test-ui.js",
     "test:cards": "node tools/test-cards.js",
     "test:rules": "node tools/test-rules.js",
-    "test:heroes": "node tools/test-heroes.js"
+    "test:heroes": "node tools/test-heroes.js",
+    "visual": "node tools/visual-check.js",
+    "build:portraits": "node tools/build-portraits.js"
   },
   "keywords": [
     "sanguosha",
@@ -24,10 +26,14 @@
   "license": "MIT",
   "dependencies": {
     "express": "^4.19.2",
+    "selfsigned": "^5.5.0",
     "socket.io": "^4.7.5"
   },
   "devDependencies": {
+    "@img/sharp-win32-x64": "^0.35.5",
     "jsdom": "^30.0.1",
+    "puppeteer-core": "^25.19.0",
+    "sharp": "^0.35.5",
     "socket.io-client": "^4.8.3"
   }
 }

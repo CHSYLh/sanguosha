@@ -159,6 +159,7 @@
   const EQUIP_CARDS = {
     crossbow: 1, qinggang: 1, shuanggu: 1, guanshi: 1, qinglong: 1, zhangba: 1, fangtian: 1, qilin: 1,
     bagua: 1, renwang: 1, dilu: 1, jueying: 1, zhuahuang: 1, chitu: 1, zixun: 1, dayuan: 1,
+    hanbing: 1, guding: 1, zhuque: 1, tengjia: 1, baiyin: 1, hualiu: 1, huawei: 1,
   };
 
   /** 根据游戏事件自动挑选音效 */
@@ -177,6 +178,10 @@
       case 'heal': return 'heal';
       case 'die': return 'die';
       case 'judge': return 'judge';
+      case 'judgeReplace': return 'judge';
+      case 'zaiqiReveal': return 'judge';
+      case 'flip': return 'cancel';
+      case 'maxHpDown': return 'damage';
       case 'skill': return 'select';
       case 'equip':
       case 'unequip': return 'equip';

@@ -71,7 +71,7 @@ function toPlay(G, p, a, targets) {
     const two = [...p.hand].sort((x, y) => G.cardValue(p, x) - G.cardValue(p, y)).slice(0, 2).map((c) => c.uid);
     return { type: 'card', as: a.as, cardId: null, targets: t, extraCards: two };
   }
-  return { type: 'card', as: a.as, cardId: a.cardId, targets: t, extraCards: [] };
+  return { type: 'card', as: a.as, cardId: a.cardId, targets: t, extraCards: [], fromEquip: a.fromEquip };
 }
 
 function wantSkill(G, p, sid) {
@@ -274,12 +274,15 @@ function shouldSave(G, p, dying) {
 
 function shouldWuxie(G, p, ctx) {
   const target = G.players[ctx.target];
-  if (!ctx.cardName || !target) return false;
+  // 连锁无懈：ctx.chain=true 表示正在询问「抵消上一张无懈」，决策取反
+  const name = ctx.chain ? ctx.originName : ctx.cardName;
+  if (!name || !target) return false;
   const sc = target === p ? -100 : enemyScore(G, p, target);
-  const benefit = ['abundance', 'harvest', 'orchard'].includes(ctx.cardName);
-  if (benefit) return sc > 2 && p.hand.length > 1;
-  if (sc < -1) return p.hand.length >= 1;
-  return false;
+  const benefit = ['abundance', 'harvest', 'orchard'].includes(name);
+  let base;
+  if (benefit) base = sc > 2 && p.hand.length > 1;
+  else base = sc < -1 && p.hand.length >= 1;
+  return ctx.chain ? !base : base;
 }
 
 function shouldPlayCard(G, p, as, ctx) {
@@ -362,6 +365,7 @@ function decideChoose(G, p, req) {
     case 'discard':
     case 'guanshi':
     case 'shuanggu':
+    case 'lijianCost':
       return { ids: lowFirst.slice(0, n).map((c) => c.id) };
 
     case 'zhiheng': {
@@ -386,7 +390,8 @@ function decideChoose(G, p, req) {
 
     case 'fankui':
     case 'snatch':
-    case 'dismantle': {
+    case 'dismantle':
+    case 'lierenGain': {
       for (const k of ['eq:weapon', 'eq:horseMinus', 'eq:horsePlus', 'eq:armor']) {
         const f = ch.find((c) => c.id === k);
         if (f) return { ids: [f.id] };
@@ -409,7 +414,29 @@ function decideChoose(G, p, req) {
     case 'xiaoji':
     case 'biyue':
     case 'keji':
+    case 'kuangu':
       return { ids: ['yes'] };
+
+    case 'shensu2':
+      // 第二段神速会跳过整个出牌阶段：只有几乎没牌可出时才值得
+      return { ids: [p.hand.length <= 1 ? 'yes' : 'no'] };
+
+    case 'yaowuChoice': {
+      const heal = ch.find((c) => c.id === 'heal');
+      if (heal && p.hp < p.maxHp) return { ids: ['heal'] };
+      return { ids: [(ch.find((c) => c.id === 'draw') || ch[0]).id] };
+    }
+
+    case 'benghuaiMode':
+      // 血量吃紧时宁可损失体力上限，也不要立刻失去体力
+      return { ids: [p.hp <= 2 ? 'maxHp' : 'hp'] };
+
+    case 'yinghunMode': {
+      const t = req.yinghunTarget != null ? G.players[req.yinghunTarget] : null;
+      // 对敌人用「摸1弃X」削弱手牌，对队友用「摸X弃1」补牌
+      if (t && enemyScore(G, p, t) > 0 && ch.some((c) => c.id === 'draw1')) return { ids: ['draw1'] };
+      return { ids: ['drawX'] };
+    }
 
     case 'qiangxiMode': {
       const w = ch.find((c) => c.id === 'weapon');

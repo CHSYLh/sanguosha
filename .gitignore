@@ -1,6 +1,9 @@
 # 依赖
 node_modules/
 
+# HTTPS 证书（自签名会自动生成；正式证书勿提交）
+certs/
+
 # 运行日志与临时文件
 *.log
 server.log

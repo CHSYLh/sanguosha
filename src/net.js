@@ -44,15 +44,17 @@ function localIPs() {
 /**
  * 组装 /api/net 的响应体。
  * @param {{headers?:object}} req  Express 请求对象（可为空，便于单测复用）
- * @param {number} port           服务监听端口
+ * @param {number} port           HTTP 服务监听端口
+ * @param {number} [httpsPort]    HTTPS 服务监听端口（0 表示未启用）
  */
-function netInfo(req, port) {
+function netInfo(req, port, httpsPort = 0) {
   const ips = localIPs();
   const primary = ips.length ? ips[0].address : '';
   const host = req && req.headers ? (req.headers.host || '') : '';
   return {
     ok: true,
     port,
+    httpsPort: httpsPort || 0,
     host,                                   // 当前请求的 Host 头
     current: host,                          // 兼容旧字段（同 host）
     hostname: os.hostname(),                // 本机计算机名
@@ -62,6 +64,9 @@ function netInfo(req, port) {
     urls: ips.map((i) => `http://${i.address}:${port}`),
     lanUrl: primary ? `http://${primary}:${port}` : '',
     localUrl: `http://localhost:${port}`,
+    httpsUrls: httpsPort ? ips.map((i) => `https://${i.address}:${httpsPort}`) : [],
+    lanHttpsUrl: httpsPort && primary ? `https://${primary}:${httpsPort}` : '',
+    localHttpsUrl: httpsPort ? `https://localhost:${httpsPort}` : '',
     time: Date.now(),
   };
 }
